@@ -11,6 +11,10 @@
   "jsonExtensions": [
     ".json"
   ],
-  "filePushOrder": [],
+  "filePushOrder": [
+    "Code.gs",
+    "filters.gs",
+    "Settings.local.gs"
+  ],
   "skipSubdirectories": false
 }

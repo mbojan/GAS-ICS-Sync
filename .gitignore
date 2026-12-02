@@ -1,0 +1,2 @@
+# Private settings overrides, pushed to Apps Script by clasp only
+*.local.gs
