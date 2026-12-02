@@ -100,10 +100,11 @@ function condenseCalendarMap(calendarMap){
       }
     }
 
+    // mapping[3] is an optional per-feed options object, e.g. {matchByContent: true}
     if (index > -1)
-      result[index][1].push([mapping[0],mapping[2]]);
+      result[index][1].push([mapping[0],mapping[2],mapping[3]]);
     else
-      result.push([ mapping[1], [[mapping[0],mapping[2]]] ]);
+      result.push([ mapping[1], [[mapping[0],mapping[2],mapping[3]]] ]);
   }
 
   return result;
@@ -132,6 +133,7 @@ function fetchSourceCalendars(sourceCalendarURLs){
   for (var source of sourceCalendarURLs){
     var url = source[0].replace("webcal://", "https://");
     var colorId = source[1];
+    var options = source[2] || {};
 
     try {
       callWithBackoff(function() {
@@ -158,7 +160,7 @@ function fetchSourceCalendars(sourceCalendarURLs){
             }
             Logger.log("[WARNING] Microsoft is incorrectly formatting ics/ical at: " + url)
           }
-          result.push([urlContent[0], colorId]);
+          result.push([urlContent[0], colorId, options]);
           return;
         }
         else{ //Throw here to make callWithBackoff run again
@@ -200,6 +202,43 @@ function setupTargetCalendar(targetCalendarName){
 }
 
 /**
+ * Replaces the UID of each event with a hash of its summary, start and end.
+ * Used for feeds (enabled per feed with {matchByContent: true}) whose publisher
+ * periodically recreates events with new UIDs: without this, each recreation
+ * looks like a new event and, since past events are not cleaned up when
+ * removePastEventsFromCalendar is false, copies accumulate.
+ * Recurring series (and their exceptions) keep their UIDs, because exceptions
+ * are linked to the series by UID.
+ *
+ * @param {Array.ICAL.Component} events - The vevents of a single source calendar
+ */
+function assignContentUids(events){
+  var recurringUids = [];
+  events.forEach(function(event){
+    if (event.hasProperty('rrule') || event.hasProperty('rdate') || event.hasProperty('recurrence-id')){
+      recurringUids.push(String(event.getFirstPropertyValue('uid')));
+    }
+  });
+
+  var replaced = 0;
+  events.forEach(function(event){
+    if (recurringUids.indexOf(String(event.getFirstPropertyValue('uid'))) >= 0)
+      return;
+
+    var key = ["summary", "dtstart", "dtend", "duration"].map(function(name){
+      var prop = event.getFirstProperty(name);
+      return prop ? prop.toICALString() : "";
+    }).join("|");
+    var digest = Utilities.computeDigest(Utilities.DigestAlgorithm.MD5, key, Utilities.Charset.UTF_8);
+    var hex = digest.map(function(b){ return ((b + 256) % 256).toString(16).padStart(2, "0"); }).join("");
+    event.updatePropertyWithValue('uid', "content-" + hex);
+    replaced++;
+  });
+
+  Logger.log("Matching " + replaced + " events by content instead of UID (" + recurringUids.length + " recurring events left as is)");
+}
+
+/**
  * Parses all sources using ical.js.
  * Registers all found timezones with TimezoneService.
  * Creates an Array with all events and adds the event-ids to the provided Array.
@@ -212,6 +251,7 @@ function parseResponses(responses){
   for (var itm of responses){
     var resp = itm[0];
     var colorId = itm[1];
+    var options = itm[2] || {};
     var jcalData = ICAL.parse(resp);
     var component = new ICAL.Component(jcalData);
 
@@ -222,6 +262,9 @@ function parseResponses(responses){
     }
 
     var allEvents = component.getAllSubcomponents("vevent");
+    if (options.matchByContent)
+      assignContentUids(allEvents);
+
     if (colorId != undefined)
       allEvents.forEach(function(event){event.addPropertyWithValue("color", colorId);});
 
